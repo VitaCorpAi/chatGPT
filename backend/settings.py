@@ -41,11 +41,11 @@ class _UiSettings(BaseSettings):
         env_ignore_empty=True
     )
 
-    title: str = "Contoso"
+    title: str = "Milly"
     logo: Optional[str] = None
     chat_logo: Optional[str] = None
-    chat_title: str = "Start chatting"
-    chat_description: str = "This chatbot is configured to answer your questions"
+    chat_title: str = ""
+    chat_description: str = ""
     favicon: str = "/favicon.ico"
     show_share_button: bool = True
     show_chat_history_button: bool = True
@@ -105,7 +105,7 @@ class _AzureOpenAISettings(BaseSettings):
     key: Optional[str] = None
     resource: Optional[str] = None
     endpoint: Optional[str] = None
-    temperature: float = 0
+    temperature: float = 0.35
     top_p: float = 0
     max_tokens: int = 1000
     stream: bool = True
@@ -166,11 +166,11 @@ class _AzureOpenAISettings(BaseSettings):
     @model_validator(mode="after")
     def ensure_endpoint(self) -> Self:
         if self.endpoint:
-            return Self
+            return self
         
         elif self.resource:
             self.endpoint = f"https://{self.resource}.openai.azure.com"
-            return Self
+            return self
         
         raise ValidationError("AZURE_OPENAI_ENDPOINT or AZURE_OPENAI_RESOURCE is required")
         
@@ -797,31 +797,49 @@ class _AppSettings(BaseModel):
     @model_validator(mode="after")
     def set_datasource_settings(self) -> Self:
         try:
-            if self.base_settings.datasource_type == "AzureCognitiveSearch":
+            datasource_type = self.base_settings.datasource_type
+            if datasource_type:
+                datasource_type = datasource_type.strip().strip("\"'").lower()
+                datasource_type = datasource_type.replace(" ", "").replace("-", "").replace("_", "")
+
+            datasource_type_aliases = {
+                "azurecognitivesearch": "azurecognitivesearch",
+                "azure_search": "azurecognitivesearch",
+                "azureaisearch": "azurecognitivesearch",
+                "azurecosmosdb": "azurecosmosdb",
+                "elasticsearch": "elasticsearch",
+                "pinecone": "pinecone",
+                "azuremlindex": "azuremlindex",
+                "azuresqlserver": "azuresqlserver",
+                "mongodb": "mongodb",
+            }
+            normalized_datasource_type = datasource_type_aliases.get(datasource_type, datasource_type)
+
+            if normalized_datasource_type == "azurecognitivesearch":
                 self.datasource = _AzureSearchSettings(settings=self, _env_file=DOTENV_PATH)
                 logging.debug("Using Azure Cognitive Search")
             
-            elif self.base_settings.datasource_type == "AzureCosmosDB":
+            elif normalized_datasource_type == "azurecosmosdb":
                 self.datasource = _AzureCosmosDbMongoVcoreSettings(settings=self, _env_file=DOTENV_PATH)
                 logging.debug("Using Azure CosmosDB Mongo vcore")
             
-            elif self.base_settings.datasource_type == "Elasticsearch":
+            elif normalized_datasource_type == "elasticsearch":
                 self.datasource = _ElasticsearchSettings(settings=self, _env_file=DOTENV_PATH)
                 logging.debug("Using Elasticsearch")
             
-            elif self.base_settings.datasource_type == "Pinecone":
+            elif normalized_datasource_type == "pinecone":
                 self.datasource = _PineconeSettings(settings=self, _env_file=DOTENV_PATH)
                 logging.debug("Using Pinecone")
             
-            elif self.base_settings.datasource_type == "AzureMLIndex":
+            elif normalized_datasource_type == "azuremlindex":
                 self.datasource = _AzureMLIndexSettings(settings=self, _env_file=DOTENV_PATH)
                 logging.debug("Using Azure ML Index")
             
-            elif self.base_settings.datasource_type == "AzureSqlServer":
+            elif normalized_datasource_type == "azuresqlserver":
                 self.datasource = _AzureSqlServerSettings(settings=self, _env_file=DOTENV_PATH)
                 logging.debug("Using SQL Server")
             
-            elif self.base_settings.datasource_type == "MongoDB":
+            elif normalized_datasource_type == "mongodb":
                 self.datasource = _MongoDbSettings(settings=self, _env_file=DOTENV_PATH)
                 logging.debug("Using Mongo DB")
                 

@@ -16,13 +16,40 @@ import { parseAnswer } from './AnswerParser'
 
 import styles from './Answer.module.css'
 
-interface Props {
-  answer: AskResponse
-  onCitationClicked: (citedDocument: Citation) => void
-  onExectResultClicked: (answerId: string) => void
+// Detect if model already opened with a conversational filler
+const _FILLER_DETECT_RE = /^(?:here.?s\s+the\s+key|good\s+question|let.?s\s+break|in\s+simple\s+terms|from\s+what\s+i\s+can\s+see|this\s+is\s+what.?s\s+happening|it\s+looks\s+like|let\s+me\s+|building\s+on\s+|diving\s+|looking\s+into)/i
+
+const _QUESTION_FILLERS: Array<{ pattern: RegExp; filler: string }> = [
+  { pattern: /\bhow\s+quick|\bfaster|\bspeed|\btime\s+sav|\bhow\s+long/i,      filler: "Let me pull up the details on that..." },
+  { pattern: /\bwhy\b/i,                                                         filler: "Let me break down the reasoning..." },
+  { pattern: /\bcompare|\bvs\b|\bdifference|\bbetter|\bover\b/i,                 filler: "Here's the comparison:" },
+  { pattern: /\bexpand|tell\s+me\s+more|more\s+detail|elaborate/i,              filler: "Diving deeper into that..." },
+  { pattern: /\bpric|\bcost|\bhow\s+much|\bafford/i,                             filler: "Let me address that..." },
+  { pattern: /\bcan\s+i|\bcan\s+we|\bis\s+it\s+possible|\bdo\s+you\s+support/i, filler: "Looking into that for you..." },
+  { pattern: /\bhow\s+does|\bhow\s+do|\bhow\s+is/i,                             filler: "Here's how that works:" },
+  { pattern: /\bwhat\s+is|\bwhat\s+are|\bwhat\s+does|\bwhat\s+kind/i,           filler: "Here's what I found:" },
+  { pattern: /\bintegrat|\bconnect|\bsync|\bplatform|\bsis\b/i,                  filler: "Here's how the integration works:" },
+  { pattern: /\baudit|\bcomplian|\bva\s+process|\bregulat/i,                     filler: "Here's the key detail on that:" },
+]
+
+function selectStreamingFiller(question: string): string {
+  for (const { pattern, filler } of _QUESTION_FILLERS) {
+    if (pattern.test(question)) return filler
+  }
+  return "Here's the key idea: "
 }
 
-export const Answer = ({ answer, onCitationClicked, onExectResultClicked }: Props) => {
+interface Props {
+  answer: AskResponse
+  isStreaming?: boolean
+  questionText?: string
+  onCitationClicked: (citedDocument: Citation) => void
+  onExectResultClicked: (answerId: string) => void
+  onExpandClicked?: () => void
+  forceSummaryMode?: boolean
+}
+
+export const Answer = ({ answer, isStreaming = false, questionText = '', onCitationClicked, onExectResultClicked, onExpandClicked, forceSummaryMode = false }: Props) => {
   const initializeAnswerFeedback = (answer: AskResponse) => {
     if (answer.message_id == undefined) return undefined
     if (answer.feedback == undefined) return undefined
@@ -32,9 +59,44 @@ export const Answer = ({ answer, onCitationClicked, onExectResultClicked }: Prop
   }
 
   const [isRefAccordionOpen, { toggle: toggleIsRefAccordionOpen }] = useBoolean(false)
+  const [isExpanded, setIsExpanded] = useState(false)
   const filePathTruncationLimit = 50
 
   const parsedAnswer = useMemo(() => parseAnswer(answer), [answer])
+  const renderedMarkdownText = useMemo(() => {
+    const markdownText = parsedAnswer?.markdownFormatText ?? ''
+    if (!forceSummaryMode || !markdownText) {
+      return markdownText
+    }
+
+    if (/expand\s+for\s+more\s+details/i.test(markdownText)) {
+      return markdownText
+    }
+
+    const nonEmptyLines = markdownText
+      .split('\n')
+      .map(line => line.trim())
+      .filter(Boolean)
+
+    const bulletLines = nonEmptyLines.filter(line => /^([-*]|\d+\.)\s+/.test(line))
+    let summaryBody = ''
+
+    if (bulletLines.length > 0) {
+      const leadingLine = nonEmptyLines.find(line => !/^([-*]|\d+\.)\s+/.test(line))
+      const selectedBullets = bulletLines.slice(0, 3)
+      summaryBody = leadingLine ? [leadingLine, ...selectedBullets].join('\n') : selectedBullets.join('\n')
+    } else {
+      const normalizedText = markdownText.replace(/\s+/g, ' ').trim()
+      const sentences = normalizedText.split(/(?<=[.!?])\s+/).filter(Boolean)
+      summaryBody = sentences.slice(0, 2).join(' ')
+    }
+
+    if (!summaryBody) {
+      return markdownText
+    }
+
+    return `${summaryBody}\n\n**[Expand for more details]**`
+  }, [forceSummaryMode, parsedAnswer?.markdownFormatText])
   const [chevronIsExpanded, setChevronIsExpanded] = useState(isRefAccordionOpen)
   const [feedbackState, setFeedbackState] = useState(initializeAnswerFeedback(answer))
   const [isFeedbackDialogOpen, setIsFeedbackDialogOpen] = useState(false)
@@ -239,6 +301,98 @@ export const Answer = ({ answer, onCitationClicked, onExectResultClicked }: Prop
           {codeString}
         </SyntaxHighlighter>
       )
+    },
+    strong({ children }: { children: React.ReactNode }) {
+      const text = String(children).replace(/[''""]/g, '')
+      if (/expand\s+for\s+more\s+details/i.test(text)) {
+        return (
+          <button
+            className={styles.expandButton}
+            onClick={() => setIsExpanded(true)}
+            type="button"
+          >
+            {children}
+          </button>
+        )
+      }
+      if (/schedule\s+a\s+demo/i.test(text)) {
+        return (
+          <a
+            href="https://forms.office.com/Pages/ResponsePage.aspx?id=_TGI1G2FQk2gJgRPpEDtCxalQxmp6zNBsybDQDb60yBUMVNCVDhIUFJYMDJQUTUzM1YxSzdZMTA1TSQlQCN0PWcu"
+            target="_blank"
+            rel="noopener noreferrer"
+            className={styles.ctaButton}
+          >
+            {children}
+          </a>
+        )
+      }
+      if (/schedule\s+a\s+meeting/i.test(text)) {
+        return (
+          <a
+            href="https://bookings.cloud.microsoft/bookwithme/user/4b7fbc393660415583a4a4eac09e3bfc%40milvetnavigator.com/booking/HOgA9kJb-0SXfHHK6rOZGw2?anonymous&ismsaljsauthenabled=true"
+            target="_blank"
+            rel="noopener noreferrer"
+            className={styles.ctaButton}
+          >
+            {children}
+          </a>
+        )
+      }
+      if (/contact\s+us|get\s+in\s+touch|contact\s+form/i.test(text)) {
+        return (
+          <a
+            href="https://milvetnavigator.com/contact/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className={styles.ctaButton}
+          >
+            {children}
+          </a>
+        )
+      }
+      return <strong>{children}</strong>
+    },
+    a({ href, children }: { href?: string; children: React.ReactNode }) {
+      const isCTA = href && (
+        /bookings\.cloud\.microsoft.*bookwithme/i.test(href) ||
+        /outlook\.office\.com.*bookwithme/i.test(href) ||
+        /forms\.office\.com/i.test(href) ||
+        /milvetnavigator\.com\/contact/i.test(href) ||
+        /mailto:.*milvetnavigator/i.test(href)
+      )
+      if (isCTA) {
+        return (
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={styles.ctaButton}
+          >
+            {children}
+          </a>
+        )
+      }
+      return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+    },
+    sup({ children }: { children: React.ReactNode }) {
+      const index = parseInt(String(children), 10) - 1
+      const citation = parsedAnswer?.citations[index]
+      if (citation) {
+        return (
+          <span
+            className={styles.clickableSup}
+            onClick={() => onCitationClicked(citation)}
+            title={citation.title || `Source ${index + 1}`}
+            role="button"
+            tabIndex={0}
+            onKeyDown={e => e.key === 'Enter' && onCitationClicked(citation)}
+          >
+            {children}
+          </span>
+        )
+      }
+      return <sup>{children}</sup>
     }
   }
   return (
@@ -247,17 +401,88 @@ export const Answer = ({ answer, onCitationClicked, onExectResultClicked }: Prop
         <Stack.Item>
           <Stack horizontal grow>
             <Stack.Item grow>
-              {parsedAnswer && <ReactMarkdown
-                linkTarget="_blank"
-                remarkPlugins={[remarkGfm, supersub]}
-                children={
-                  SANITIZE_ANSWER
-                    ? DOMPurify.sanitize(parsedAnswer?.markdownFormatText, { ALLOWED_TAGS: XSSAllowTags, ALLOWED_ATTR: XSSAllowAttributes })
-                    : parsedAnswer?.markdownFormatText
+              {parsedAnswer && (() => {
+                const sanitizeMd = (text: string) => SANITIZE_ANSWER
+                  ? DOMPurify.sanitize(text, { ALLOWED_TAGS: XSSAllowTags, ALLOWED_ATTR: XSSAllowAttributes })
+                  : text
+
+                // While streaming: show growing text up until [EXPAND_START] arrives,
+                // then lock to summaryText so the final state transition is seamless.
+                if (isStreaming) {
+                  // [EXPAND_START] already arrived \u2014 show summary only (no flash on completion)
+                  if (parsedAnswer.summaryText) {
+                    return (
+                      <ReactMarkdown
+                        linkTarget="_blank"
+                        remarkPlugins={[remarkGfm, supersub]}
+                        children={sanitizeMd(parsedAnswer.summaryText)}
+                        className={styles.answerText}
+                        components={components}
+                      />
+                    )
+                  }
+
+                  // [EXPAND_START] not yet arrived \u2014 show growing full text, no prefix added.
+                  // OPENING_FILLER_RE already strips the model's own opener from markdownFormatText,
+                  // so adding a frontend prefix here causes doubled/mismatched filler text.
+                  const raw = parsedAnswer.markdownFormatText
+                  return (
+                    <ReactMarkdown
+                      linkTarget="_blank"
+                      remarkPlugins={[remarkGfm, supersub]}
+                      children={sanitizeMd(raw)}
+                      className={styles.answerText}
+                      components={components}
+                    />
+                  )
                 }
-                className={styles.answerText}
-                components={components}
-              />}
+
+                // Expanded state: summary above divider, full details below
+                if (isExpanded && parsedAnswer.summaryText && parsedAnswer.detailsText) {
+                  return (
+                    <>
+                      <ReactMarkdown
+                        linkTarget="_blank"
+                        remarkPlugins={[remarkGfm, supersub]}
+                        children={sanitizeMd(parsedAnswer.summaryText)}
+                        className={styles.answerText}
+                        components={components}
+                      />
+                      <hr className={styles.expandDivider} />
+                      <ReactMarkdown
+                        linkTarget="_blank"
+                        remarkPlugins={[remarkGfm, supersub]}
+                        children={sanitizeMd(parsedAnswer.detailsText)}
+                        className={styles.answerText}
+                        components={components}
+                      />
+                    </>
+                  )
+                }
+
+                // Default: summary (collapsed) or full text if no split
+                const baseText = parsedAnswer.summaryText ?? parsedAnswer.markdownFormatText
+                return (
+                  <>
+                    <ReactMarkdown
+                      linkTarget="_blank"
+                      remarkPlugins={[remarkGfm, supersub]}
+                      children={sanitizeMd(baseText)}
+                      className={styles.answerText}
+                      components={components}
+                    />
+                    {parsedAnswer.detailsText && (
+                      <button
+                        className={styles.expandButton}
+                        onClick={() => setIsExpanded(true)}
+                        type="button"
+                      >
+                        Expand for more details
+                      </button>
+                    )}
+                  </>
+                )
+              })()}
             </Stack.Item>
             <Stack.Item className={styles.answerHeader}>
               {FEEDBACK_ENABLED && answer.message_id !== undefined && (
@@ -324,7 +549,12 @@ export const Answer = ({ answer, onCitationClicked, onExectResultClicked }: Prop
             </Stack.Item>
           )}
           <Stack.Item className={styles.answerDisclaimerContainer}>
-            <span className={styles.answerDisclaimer}>AI-generated content may be incorrect</span>
+            {typeof answer.trust_score === 'number' && (
+              <span className={styles.answerDisclaimer}>
+                Trust: {(answer.trust_score * 100).toFixed(0)}% ({answer.trust_label ?? 'unknown'})
+                {answer.cache_hit ? ' • cached similar answer' : ''}
+              </span>
+            )}
           </Stack.Item>
           {!!answer.exec_results?.length && (
             <Stack.Item onKeyDown={e => (e.key === 'Enter' || e.key === ' ' ? toggleIsRefAccordionOpen() : null)}>

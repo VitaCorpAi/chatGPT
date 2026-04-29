@@ -1,10 +1,10 @@
-import { useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { Link, Outlet } from 'react-router-dom'
-import { Dialog, Stack, TextField } from '@fluentui/react'
+import { DefaultButton, Dialog, Stack, TextField } from '@fluentui/react'
 import { CopyRegular } from '@fluentui/react-icons'
 
 import { CosmosDBStatus } from '../../api'
-import Contoso from '../../assets/Contoso.svg'
+import MVNLogo from '../../assets/MVN-logo.svg'
 import { HistoryButton, ShareButton } from '../../components/common/Button'
 import { AppStateContext } from '../../state/AppProvider'
 
@@ -20,6 +20,12 @@ const Layout = () => {
   const [logo, setLogo] = useState('')
   const appStateContext = useContext(AppStateContext)
   const ui = appStateContext?.state.frontendSettings?.ui
+  const highlightCTA = appStateContext?.state.highlightCTA ?? false
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const scheduleMeetingUrl =
+    'https://bookings.cloud.microsoft/bookwithme/user/4b7fbc393660415583a4a4eac09e3bfc%40milvetnavigator.com/booking/HOgA9kJb-0SXfHHK6rOZGw2?anonymous&ismsaljsauthenabled=true'
+  const scheduleDemoUrl =
+    'https://forms.office.com/Pages/ResponsePage.aspx?id=_TGI1G2FQk2gJgRPpEDtCxalQxmp6zNBsybDQDb60yBUMVNCVDhIUFJYMDJQUTUzM1YxSzdZMTA1TSQlQCN0PWcu'
 
   const handleShareClick = () => {
     setIsSharePanelOpen(true)
@@ -42,7 +48,7 @@ const Layout = () => {
 
   useEffect(() => {
     if (!appStateContext?.state.isLoading) {
-      setLogo(ui?.logo || Contoso)
+      setLogo(ui?.logo || MVNLogo)
     }
   }, [appStateContext?.state.isLoading])
 
@@ -53,6 +59,18 @@ const Layout = () => {
   }, [copyClicked])
 
   useEffect(() => { }, [appStateContext?.state.isCosmosDBAvailable.status])
+
+  useEffect(() => {
+    if (highlightCTA) {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+      highlightTimerRef.current = setTimeout(() => {
+        appStateContext?.dispatch({ type: 'SET_HIGHLIGHT_CTA', payload: false })
+      }, 5000)
+    }
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+    }
+  }, [highlightCTA])
 
   useEffect(() => {
     const handleResize = () => {
@@ -83,7 +101,21 @@ const Layout = () => {
               <h1 className={styles.headerTitle}>{ui?.title}</h1>
             </Link>
           </Stack>
-          <Stack horizontal tokens={{ childrenGap: 4 }} className={styles.shareButtonContainer}>
+          <Stack horizontal tokens={{ childrenGap: 8 }} className={styles.shareButtonContainer}>
+            <DefaultButton
+              className={highlightCTA ? styles.topActionButtonHighlight : styles.topActionButton}
+              text="Schedule a meeting"
+              href={scheduleMeetingUrl}
+              target="_blank"
+              rel="noreferrer"
+            />
+            <DefaultButton
+              className={highlightCTA ? styles.topActionButtonHighlight : styles.topActionButton}
+              text="Schedule a demo"
+              href={scheduleDemoUrl}
+              target="_blank"
+              rel="noreferrer"
+            />
             {appStateContext?.state.isCosmosDBAvailable?.status !== CosmosDBStatus.NotConfigured && ui?.show_chat_history_button !== false && (
               <HistoryButton
                 onClick={handleHistoryClick}
@@ -95,6 +127,7 @@ const Layout = () => {
         </Stack>
       </header>
       <Outlet />
+      
       <Dialog
         onDismiss={handleSharePanelDismiss}
         hidden={!isSharePanelOpen}

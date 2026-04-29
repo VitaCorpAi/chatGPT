@@ -12,7 +12,7 @@ import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { nord } from 'react-syntax-highlighter/dist/esm/styles/prism'
 
 import styles from './Chat.module.css'
-import Contoso from '../../assets/Contoso.svg'
+import MVNLogo from '../../assets/MVN-logo.svg'
 import { XSSAllowTags } from '../../constants/sanatizeAllowables'
 
 import {
@@ -45,6 +45,12 @@ const enum messageStatus {
   Done = 'Done'
 }
 
+const SUGGESTED_QUESTIONS = [
+  'What does MVN help SCOs with?',
+  'How does VA certification work with MilVet Navigator?',
+  'Which student information systems does MVN integrate with?'
+]
+
 const Chat = () => {
   const appStateContext = useContext(AppStateContext)
   const ui = appStateContext?.state.frontendSettings?.ui
@@ -65,6 +71,19 @@ const Chat = () => {
   const [errorMsg, setErrorMsg] = useState<ErrorMessage | null>()
   const [logo, setLogo] = useState('')
   const [answerId, setAnswerId] = useState<string>('')
+
+  const triggerCTAHighlight = (content: string | any[]) => {
+    const text = typeof content === 'string' ? content : ''
+    if (/schedule\s+a\s+(demo|meeting)/i.test(text)) {
+      appStateContext?.dispatch({ type: 'SET_HIGHLIGHT_CTA', payload: true })
+    }
+  }
+
+  const handleSuggestedQuestion = (question: string) => {
+    appStateContext?.state.isCosmosDBAvailable?.cosmosDB
+      ? makeApiRequestWithCosmosDB(question)
+      : makeApiRequestWithoutCosmosDB(question)
+  }
 
   const errorDialogContentProps = {
     type: DialogType.close,
@@ -108,7 +127,7 @@ const Chat = () => {
 
   useEffect(() => {
     if (!appStateContext?.state.isLoading) {
-      setLogo(ui?.chat_logo || ui?.logo || Contoso)
+      setLogo(ui?.chat_logo || ui?.logo || MVNLogo)
     }
   }, [appStateContext?.state.isLoading])
 
@@ -270,6 +289,7 @@ const Chat = () => {
         }
         conversation.messages.push(toolMessage, assistantMessage)
         appStateContext?.dispatch({ type: 'UPDATE_CURRENT_CHAT', payload: conversation })
+        triggerCTAHighlight(assistantMessage.content)
         setMessages([...messages, toolMessage, assistantMessage])
       }
     } catch (e) {
@@ -459,6 +479,7 @@ const Chat = () => {
           return
         }
         appStateContext?.dispatch({ type: 'UPDATE_CURRENT_CHAT', payload: resultConversation })
+        triggerCTAHighlight(assistantMessage.content)
         isEmpty(toolMessage)
           ? setMessages([...messages, assistantMessage])
           : setMessages([...messages, toolMessage, assistantMessage])
@@ -728,6 +749,23 @@ const Chat = () => {
     return []
   }
 
+  const parseTrustFromMessage = (message: ChatMessage) => {
+    if (message?.role && message?.role === 'tool' && typeof message?.content === "string") {
+      try {
+        const toolMessage = JSON.parse(message.content)
+        return {
+          trust_score: toolMessage.trust_score as number | undefined,
+          trust_label: toolMessage.trust_label as string | undefined,
+          cache_hit: toolMessage.cache_hit as boolean | undefined,
+          similarity: toolMessage.similarity as number | undefined
+        }
+      } catch {
+        return {}
+      }
+    }
+    return {}
+  }
+
   const parsePlotFromMessage = (message: ChatMessage) => {
     if (message?.role && message?.role === "tool" && typeof message?.content === "string") {
       try {
@@ -755,6 +793,15 @@ const Chat = () => {
       clearingChat ||
       appStateContext?.state.chatHistoryLoadingState === ChatHistoryLoadingState.Loading
     )
+  }
+    const getPreviousUserMessageContent = (index: number): string => {
+    for (let i = index - 1; i >= 0; i--) {
+      const message = messages[i]
+      if (message?.role === 'user' && typeof message.content === 'string') {
+        return message.content.trim().toLowerCase()
+      }
+    }
+    return ''
   }
 
   return (
@@ -794,6 +841,19 @@ const Chat = () => {
                 <img src={logo} className={styles.chatIcon} aria-hidden="true" />
                 <h1 className={styles.chatEmptyStateTitle}>{ui?.chat_title}</h1>
                 <h2 className={styles.chatEmptyStateSubtitle}>{ui?.chat_description}</h2>
+                <div className={styles.suggestedQuestionsSection}>
+                  <span className={styles.suggestedQuestionsLabel}>Frequently Asked Questions</span>
+                  {SUGGESTED_QUESTIONS.map((q, i) => (
+                    <button
+                      key={i}
+                      className={styles.suggestedQuestionButton}
+                      onClick={() => handleSuggestedQuestion(q)}
+                      disabled={isLoading}
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
               </Stack>
             ) : (
               <div className={styles.chatMessageStream} style={{ marginBottom: isLoading ? '40px' : '0px' }} role="log">
@@ -807,18 +867,28 @@ const Chat = () => {
                       </div>
                     ) : answer.role === 'assistant' ? (
                       <div className={styles.chatMessageGpt}>
-                        {typeof answer.content === "string" && <Answer
-                          answer={{
-                            answer: answer.content,
-                            citations: parseCitationFromMessage(messages[index - 1]),
-                            generated_chart: parsePlotFromMessage(messages[index - 1]),
-                            message_id: answer.id,
-                            feedback: answer.feedback,
-                            exec_results: execResults
-                          }}
-                          onCitationClicked={c => onShowCitation(c)}
-                          onExectResultClicked={() => onShowExecResult(answerId)}
-                        />}
+                         {typeof answer.content === "string" && (
+                          <Answer
+                            answer={{
+                              answer: answer.content,
+                              citations: parseCitationFromMessage(messages[index - 1]),
+                              generated_chart: parsePlotFromMessage(messages[index - 1]),
+                              trust_score: parseTrustFromMessage(messages[index - 1]).trust_score,
+                              trust_label: parseTrustFromMessage(messages[index - 1]).trust_label,
+                              cache_hit: parseTrustFromMessage(messages[index - 1]).cache_hit,
+                              similarity: parseTrustFromMessage(messages[index - 1]).similarity,
+                              message_id: answer.id,
+                              feedback: answer.feedback,
+                              exec_results: execResults
+                            }}
+                            isStreaming={isLoading && index === messages.length - 1}
+                            questionText={getPreviousUserMessageContent(index)}
+                            onCitationClicked={c => onShowCitation(c)}
+                            onExectResultClicked={() => onShowExecResult(answerId)}
+                            onExpandClicked={() => handleSuggestedQuestion('expand')}
+                            forceSummaryMode={!/^(expand|yes|continue|go on|tell me more|more details)\b/i.test(getPreviousUserMessageContent(index))}
+                          />
+                        )}
                       </div>
                     ) : answer.role === ERROR ? (
                       <div className={styles.chatMessageError}>
@@ -831,21 +901,6 @@ const Chat = () => {
                     ) : null}
                   </>
                 ))}
-                {showLoadingMessage && (
-                  <>
-                    <div className={styles.chatMessageGpt}>
-                      <Answer
-                        answer={{
-                          answer: "Generating answer...",
-                          citations: [],
-                          generated_chart: null
-                        }}
-                        onCitationClicked={() => null}
-                        onExectResultClicked={() => null}
-                      />
-                    </div>
-                  </>
-                )}
                 <div ref={chatMessageStreamEnd} />
               </div>
             )}

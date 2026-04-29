@@ -1,6 +1,7 @@
 import os
 import json
 import logging
+import re
 import requests
 import dataclasses
 
@@ -13,6 +14,126 @@ if DEBUG.lower() == "true":
 AZURE_SEARCH_PERMITTED_GROUPS_COLUMN = os.environ.get(
     "AZURE_SEARCH_PERMITTED_GROUPS_COLUMN"
 )
+
+_OFFICIAL_EMAIL = os.environ.get("MVN_SUPPORT_EMAIL", "info@milvetnavigator.com")
+_MVN_EMAIL_RE = re.compile(r'[\w.-]+@milvetnavigator\.com', re.IGNORECASE)
+_PHONE_RE = re.compile(r'\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b')
+_CONTACT_NAME_RE = re.compile(
+    r'(Point\s+of\s+Contact(?:\s+Name)?\s*:\s*)(\S+(?:\s+\S+)?)',
+    re.IGNORECASE,
+)
+_LEGACY_CONTACT_NAME_RE = re.compile(r'\bMahdi\s+Omar\b', re.IGNORECASE)
+_MONEY_RE = re.compile(
+    r"""(
+        (?:US\$|\$)\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:k|m|b|thousand|million|billion))?
+        (?:\s?(?:-|to|–)\s?(?:US\$|\$)?\s?\d[\d,]*(?:\.\d+)?)?
+        |
+        \b\d[\d,]*(?:\.\d+)?\s?(?:USD|US\s*dollars?|dollars?)\b
+        (?:\s?(?:-|to|–)\s?\d[\d,]*(?:\.\d+)?\s?(?:USD|US\s*dollars?|dollars?))?
+    )""",
+    re.IGNORECASE | re.VERBOSE,
+)
+_EMAIL_PLACEHOLDER_RE = re.compile(r"\{+\s*MVN_SUPPORT_EMAIL\s*\}+")
+_MONEY_REPLACEMENT = (
+    "For pricing or financial details, please contact the MilVet Navigator team at "
+    + _OFFICIAL_EMAIL
+)
+
+_PRICING_CONTEXT_RE = re.compile(
+    r"""(
+        (?:annual|monthly|subscription)\s+(?:cost|price|fee|pricing)\s+(?:ranges?|starts?|is|are)\s+from
+        |
+        (?:pricing|cost)\s+(?:ranges?|model|structure|tier|plan)
+        |
+        (?:ranges?\s+from\s+(?:US\$|\$)|\bstarts?\s+at\s+(?:US\$|\$))
+        |
+        (?:institutional\s+subscription\s+cost)
+        |
+        (?:depending\s+on\s+(?:factors?\s+such\s+as|the\s+size))
+    )""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+_RETRIEVAL_DEAD_END_RE = re.compile(
+    r"""(?:
+        (?:the\s+)?requested\s+information\s+is\s+not\s+(?:available|found)\s+in\s+the\s+retrieved\s+data
+        |
+        not\s+(?:available|found)\s+in\s+the\s+retrieved\s+(?:data|results|documents)
+        |
+        please\s+try\s+(?:a\s+)?(?:another|different)\s+(?:query|search|question)\s+or\s+(?:topic|keyword)
+        |
+        (?:i\s+)?(?:could\s+not|can'?t|cannot)\s+find\s+(?:that|relevant\s+information|any\s+(?:relevant\s+)?information)\s+in\s+the\s+retrieved\s+(?:data|results|documents)
+        |
+        no\s+(?:relevant\s+)?(?:results|documents|information)\s+(?:were\s+)?found\s+in\s+the\s+retrieved\s+(?:data|results|documents)
+        |
+        (?:based\s+on\s+the\s+retrieved\s+(?:data|results|documents),?\s+)?i\s+(?:was\s+unable|am\s+unable|cannot)\s+to\s+(?:locate|find)\s+(?:any\s+)?(?:relevant\s+)?information
+        |
+        the\s+retrieved\s+(?:data|results|documents)\s+(?:do(?:es)?)\s+not\s+(?:contain|include|have)\s+(?:any\s+)?(?:relevant\s+)?(?:information|data)
+        |
+        (?:unfortunately,?\s+)?there\s+(?:is|are)\s+no\s+(?:relevant\s+)?(?:results?|documents?|information|data)\s+(?:available\s+)?in\s+the\s+retrieved
+        |
+        i\s+(?:was\s+)?unable\s+to\s+find\s+(?:any\s+)?(?:relevant\s+)?information\s+(?:about|on|for|regarding)\s+(?:this|that)\s+(?:topic|query|question)
+    )[.!?]?""",
+    re.IGNORECASE | re.VERBOSE,
+)
+_RETRIEVAL_DEAD_END_REPLACEMENT = (
+    f"I want to make sure you get accurate details. I don't see enough verified context for that yet, "
+    f"but the MilVet Navigator team can help right away at {_OFFICIAL_EMAIL}. "
+    f"You can also use the Schedule a Demo or Schedule a Meeting buttons in the top-right corner."
+)
+# Pre-compiled pattern to collapse duplicate dead-end replacements
+_DEAD_END_DEDUP_RE = re.compile(
+    r'(' + re.escape(_RETRIEVAL_DEAD_END_REPLACEMENT) + r')(\s*' + re.escape(_RETRIEVAL_DEAD_END_REPLACEMENT) + r')+',
+)
+# Em dash pattern for prose sanitization
+_EM_DASH_RE = re.compile(r'\s*—\s*')
+
+# Detects if response already opens with an approved conversational filler
+_FILLER_OPENING_RE = re.compile(
+    r"""^\s*(?:
+        here'?s\s+the\s+key\s+idea
+        |good\s+question
+        |let'?s\s+break\s+this\s+down
+        |in\s+simple\s+terms
+        |from\s+what\s+i\s+can\s+see
+        |this\s+is\s+what'?s\s+happening
+        |it\s+looks\s+like
+        |great\s+question
+        |sure[,!]
+    )""",
+    re.IGNORECASE | re.VERBOSE,
+)
+_FILLER_ROTATION = [
+    "Here's the key idea: ",
+    "From what I can see, ",
+    "Let's break this down: ",
+    "In simple terms, ",
+]
+_filler_counter = 0
+
+def enforce_opening_filler(content: str) -> str:
+    """Prepend a conversational filler if the response does not already open with one."""
+    global _filler_counter
+    if not content or _FILLER_OPENING_RE.match(content):
+        return content
+    filler = _FILLER_ROTATION[_filler_counter % len(_FILLER_ROTATION)]
+    _filler_counter += 1
+    return filler + content
+
+def sanitize_response_content(content):
+    if not content:
+        return content
+    content = _EMAIL_PLACEHOLDER_RE.sub(_OFFICIAL_EMAIL, content)
+    if _MONEY_RE.search(content) or _PRICING_CONTEXT_RE.search(content):
+        return _MONEY_REPLACEMENT
+    content = _MVN_EMAIL_RE.sub(_OFFICIAL_EMAIL, content)
+    content = _PHONE_RE.sub(_OFFICIAL_EMAIL, content)
+    content = _CONTACT_NAME_RE.sub(r'\1MilVet Navigator team', content)
+    content = _LEGACY_CONTACT_NAME_RE.sub("MilVet Navigator team", content)
+    content = _RETRIEVAL_DEAD_END_RE.sub(_RETRIEVAL_DEAD_END_REPLACEMENT, content)
+    content = _DEAD_END_DEDUP_RE.sub(r'\1', content)
+    content = _EM_DASH_RE.sub(' ', content)
+    return content
 
 
 class JSONEncoder(json.JSONEncoder):
@@ -93,13 +214,13 @@ def format_non_streaming_response(chatCompletion, history_metadata, apim_request
                 response_obj["choices"][0]["messages"].append(
                     {
                         "role": "tool",
-                        "content": json.dumps(message.context),
+                        "content": sanitize_response_content(json.dumps(message.context)),
                     }
                 )
             response_obj["choices"][0]["messages"].append(
                 {
                     "role": "assistant",
-                    "content": message.content,
+                    "content": enforce_opening_filler(sanitize_response_content(message.content)),
                 }
             )
             return response_obj
@@ -121,7 +242,7 @@ def format_stream_response(chatCompletionChunk, history_metadata, apim_request_i
         delta = chatCompletionChunk.choices[0].delta
         if delta:
             if hasattr(delta, "context"):
-                messageObj = {"role": "tool", "content": json.dumps(delta.context)}
+                messageObj = {"role": "tool", "content": sanitize_response_content(json.dumps(delta.context))}
                 response_obj["choices"][0]["messages"].append(messageObj)
                 return response_obj
             if delta.role == "assistant" and hasattr(delta, "context"):
@@ -144,15 +265,12 @@ def format_stream_response(chatCompletionChunk, history_metadata, apim_request_i
                     }
                 }
                 if hasattr(delta, "context"):
-                    messageObj["context"] = json.dumps(delta.context)
+                    messageObj["context"] = sanitize_response_content(json.dumps(delta.context))
                 response_obj["choices"][0]["messages"].append(messageObj)
                 return response_obj
             else:
                 if delta.content:
-                    messageObj = {
-                        "role": "assistant",
-                        "content": delta.content,
-                    }
+                    messageObj = {"role": "assistant", "content": sanitize_response_content(delta.content)}
                     response_obj["choices"][0]["messages"].append(messageObj)
                     return response_obj
 
@@ -179,13 +297,13 @@ def format_pf_non_streaming_response(
         if response_field_name in chatCompletion:
             messages.append({
                 "role": "assistant",
-                "content": chatCompletion[response_field_name] 
+                "content": sanitize_response_content(chatCompletion[response_field_name]) 
             })
         if citations_field_name in chatCompletion:
             citation_content= {"citations": chatCompletion[citations_field_name]}
             messages.append({ 
                 "role": "tool",
-                "content": json.dumps(citation_content)
+                "content": sanitize_response_content(json.dumps(citation_content))
             })
 
         response_obj = {
